@@ -31,6 +31,12 @@ nap() { sleep "$1" & wait $!; }
 
 INTERVAL="$(uci_get oc_interval)"; [ -z "$INTERVAL" ] && INTERVAL=5
 MINPFX="$(uci_get oc_min_prefix)";  [ -z "$MINPFX" ] && MINPFX=8
+
+# LOCAL PATCH (not upstream): public CDN ranges UU keeps in its game tables.
+# Fastly (Twitch and friends) and Cloudflare's 162.159/16 (Discord). Exempting
+# them sends a boosted device's web traffic past the proxy, where the GFW kills
+# it - Twitch as a SYN timeout, Discord as a TLS reset.
+TRIM_PFX='151\.101\.|199\.232\.|162\.159\.'
 TUNIF="$(uci_get oc_tun_iface)"
 
 # The UDP ports and fwmark UU claims, when a build does something new and the
@@ -193,8 +199,29 @@ filter_prefixes() {
 		# Guard: never exempt a route broad enough to pull the whole internet
 		# out of the proxy.
 		[ "$mask" -lt "$MINPFX" ] && continue
+		# LOCAL PATCH: public CDN ranges are not game traffic.
+		printf '%s\n' "$p" | grep -qE "^($TRIM_PFX)" && continue
 		echo "$p"
 	done | sort -u
+}
+
+# LOCAL PATCH (not upstream): delete those CDN ranges from UU's own per-device
+# route tables. Two reasons - the exemption set is built from these tables, and
+# UDP follows the route while TCP is exempted, so a site's QUIC half would end
+# up in a tunnel built for games. UU re-adds them on refresh, hence every pass.
+trim_cdn_routes() {
+	local t dev p n=0
+	for t in $(ip rule show 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="lookup") print $(i+1)}' | sort -u); do
+		case "$t" in ''|*[!0-9]*) continue ;; esac
+		for dev in "$@"; do
+			for p in $(ip route show table "$t" dev "$dev" 2>/dev/null |
+					awk '{print $1}' | grep -E "^($TRIM_PFX)"); do
+				ip route del "$p" table "$t" dev "$dev" 2>/dev/null && n=$((n + 1))
+			done
+		done
+	done
+	[ "$n" -gt 0 ] && log "Trimmed $n CDN route(s)"
+	return 0
 }
 
 # The UDP ports UU is actually marking for a device, read off the rules it just

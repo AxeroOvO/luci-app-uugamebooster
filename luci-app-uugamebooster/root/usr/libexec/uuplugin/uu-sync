@@ -264,6 +264,11 @@ run_sync() {
 			continue
 		fi
 
+		# LOCAL PATCH (not upstream): public CDN ranges sitting in UU's tables are
+		# not game traffic. Drop them before the exemption set is built, so a
+		# boosted device's Twitch/Discord traffic stays on the proxy.
+		trim_cdn_routes $(find_tuns)
+
 		# Only cooperative cares where the traffic is headed, so bypass skips
 		# reading UU's destination prefixes altogether.
 		pairs=""
