@@ -1,0 +1,107 @@
+name: Build trim apk
+
+# Builds an apk that carries the local CDN trim patch (see local/v25-cdn-trim),
+# on top of whatever that branch is rebased onto. Manual trigger only: this is
+# a private convenience build, not something to run on every push.
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+env:
+  PACKAGE_NAME: luci-app-uugamebooster
+  PACKAGE_DIR: luci-app-uugamebooster
+  ZIG_VERSION: "0.13.0"
+  SOURCE_BRANCH: local/v25-cdn-trim
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    name: APK (with local CDN trim)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the trim branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE_BRANCH }}
+
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get -y install curl git tar zstd python3 python3-pyelftools python3-setuptools
+
+      - name: Install zig
+        run: |
+          curl -sSLo /tmp/zig.tar.xz \
+            "https://ziglang.org/download/${ZIG_VERSION}/zig-linux-x86_64-${ZIG_VERSION}.tar.xz"
+          mkdir -p "$HOME/zig"
+          tar xf /tmp/zig.tar.xz -C "$HOME/zig" --strip-components=1
+          echo "$HOME/zig" >> "$GITHUB_PATH"
+
+      - name: Compile the view filters into the package
+        run: |
+          sh tools/build-preload.sh "${PACKAGE_DIR}/root/usr/lib/uuplugin"
+          ls -l "${PACKAGE_DIR}/root/usr/lib/uuplugin/"
+
+      - name: Compile the translation into the package
+        run: |
+          mkdir -p "${PACKAGE_DIR}/root/usr/lib/lua/luci/i18n"
+          python3 tools/po2lmo.py "${PACKAGE_DIR}/po/zh_Hans/uugamebooster.po" \
+            "${PACKAGE_DIR}/root/usr/lib/lua/luci/i18n/uugamebooster.zh-cn.lmo"
+
+      - name: Verify the trim patch is present
+        run: |
+          grep -q "TRIM_PFX" "${PACKAGE_DIR}/root/usr/libexec/uuplugin/uu-lib.sh" \
+            || { echo "trim patch missing from uu-lib.sh"; exit 1; }
+          grep -q "trim_cdn_routes" "${PACKAGE_DIR}/root/usr/libexec/uuplugin/uu-sync" \
+            || { echo "trim patch missing from uu-sync"; exit 1; }
+
+      - name: Download the OpenWrt snapshot SDK
+        run: |
+          mkdir -p tmp
+          BASE_URL="https://downloads.openwrt.org/snapshots/targets/x86/64/"
+          SDK_NAME=$(curl -s $BASE_URL | grep -oE 'openwrt-sdk-x86-64[^"]+\.tar\.zst' | head -n 1)
+          curl -SLk --connect-timeout 30 --retry 2 "$BASE_URL/$SDK_NAME" -o "./tmp/SNAPSDK.tar.zst"
+          cd tmp
+          zstd -d SNAPSDK.tar.zst
+          tar xf SNAPSDK.tar
+          SDK_DIR=$(tar tf SNAPSDK.tar | head -n 1 | cut -d/ -f1)
+          mv "$SDK_DIR" SNAPSDK
+
+      - name: Copy the package into the SDK
+        run: |
+          mkdir -p "tmp/SNAPSDK/package/${PACKAGE_NAME}"
+          cp -a "${PACKAGE_DIR}/." "tmp/SNAPSDK/package/${PACKAGE_NAME}/"
+
+      - name: Install feeds
+        run: |
+          cd tmp/SNAPSDK
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          echo "CONFIG_PACKAGE_${PACKAGE_NAME}=m" >> .config
+          make defconfig
+
+      - name: Build
+        run: |
+          cd tmp/SNAPSDK
+          make "package/${PACKAGE_NAME}/compile" V=s
+
+      - name: Collect the apk
+        run: |
+          mkdir -p out
+          find "tmp/SNAPSDK/bin" -name "luci-app-uugamebooster*.apk" -exec cp {} out/ \;
+          ls -l out/
+
+      - name: Upload the apk
+        uses: actions/upload-artifact@v7
+        with:
+          name: uugamebooster-trim-apk
+          path: out/*.apk
+          if-no-files-found: error
