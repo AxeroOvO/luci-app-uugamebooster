@@ -29,7 +29,9 @@ LUCI_PKGARCH:=all
 
 PKG_NAME:=luci-app-uugamebooster
 PKG_VERSION:=2.5
-PKG_RELEASE:=1
+# Local build on top of upstream 2.5-r1: carries the CDN trim patch
+# (Fastly 151.101/199.232, Cloudflare 162.159) that upstream declined (#15).
+PKG_RELEASE:=2
 PKG_MAINTAINER:=Fork of lmq8267/luci-app-uugamebooster
 
 define Package/$(PKG_NAME)/postinst
